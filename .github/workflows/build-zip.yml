@@ -47,6 +47,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Python packages for the tests
+        # Tests (tools/) import backend/app/scraping/sites.py, which needs bs4 (BeautifulSoup).
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r backend/requirements.txt
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -72,9 +78,21 @@ jobs:
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../../app/src/main/jniLibs build --release
 
       - name: Build APK
+        # Plugin (com.chaquo.python 16.1.0) is on Maven Central. A "plugin was not found" error is a failed or
+        # cached-missing download, so: try again, and from the 2nd try ignore Gradle's cached answers.
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug
+          for i in 1 2 3; do
+            EXTRA=""
+            [ "$i" -gt 1 ] && EXTRA="--refresh-dependencies"
+            if ./gradlew :app:assembleDebug $EXTRA; then
+              exit 0
+            fi
+            echo "::warning::Gradle build failed (try $i of 3)"
+            sleep 20
+          done
+          echo "::error::Gradle build failed 3 times"
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
@@ -85,7 +103,6 @@ jobs:
 
       - name: Tests
         run: |
-          python3 -m pip install -r backend/requirements.txt
           python3 -I tools/check_account_free.py .
           python3 -m unittest discover -s tools
           ./gradlew :app:testDebugUnitTest
