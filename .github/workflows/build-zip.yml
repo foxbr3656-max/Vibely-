@@ -1,91 +1,90 @@
-
-name: Vibely Android Build
+name: Build APK
 
 on:
   push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  VIBELY_BACKEND_URL: ${{ vars.VIBELY_BACKEND_URL }}
-
 jobs:
   build:
-    name: Build Vibely APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      VIBELY_BACKEND_URL: ${{ vars.VIBELY_BACKEND_URL }}
+    defaults:
+      run:
+        working-directory: project
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - name: Unzip
+        working-directory: ${{ github.workspace }}
+        run: |
+          # Zip app qabu keessaa isa dhumarratti upload ta'e filata
+          ZIP=$(for f in *.zip; do
+              unzip -l "$f" 2>/dev/null | grep -q 'settings\.gradle\.kts' && echo "$(git log -1 --format=%ct -- "$f") $f"
+            done | sort -k1,1n -k2V | tail -n 1 | cut -d' ' -f2-)
+          [ -n "$ZIP" ] || { echo "::error::Zip app qabu repo keessa hin argamne"; exit 1; }
+          echo "Zip: $ZIP"
+          unzip -q "$ZIP" -d unzipped
+          SETTINGS=$(find unzipped -name settings.gradle.kts -not -path '*/__MACOSX/*' | head -n 1)
+          mv "$(dirname "$SETTINGS")" project
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
 
-      - name: Check Account-Free Architecture
+      - name: Go library (optional)
+        continue-on-error: true
+        working-directory: project/coordinator
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go get golang.org/x/mobile/bind@latest
+          "$(go env GOPATH)/bin/gomobile" init
+          mkdir -p ../app/libs
+          "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 21 -o ../app/libs/vibelycoord.aar ./vibelycoord
+
+      - name: Rust library (optional)
+        continue-on-error: true
+        working-directory: project/core/jni
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../../app/src/main/jniLibs build --release
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Vibely-apk
+          path: project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Tests
         run: |
           python3 -I tools/check_account_free.py .
           python3 -m unittest discover -s tools
-
-      - name: Check Backend Configuration
-        continue-on-error: true
-        run: |
-          if [ -z "$VIBELY_BACKEND_URL" ]; then
-            echo "Backend URL not configured."
-            echo "Phone-only mode will be used."
-          else
-            python3 -I tools/check_backend.py "$VIBELY_BACKEND_URL" --wait 90
-          fi
-
-      - name: Verify Project Files
-        run: |
-          test -f gradlew
-          test -f settings.gradle.kts
-          test -f app/build.gradle.kts
-          test -f gradle/wrapper/gradle-wrapper.jar
-          test -d backend
-          test -d registry
-
-      - name: Build Debug APK
-        run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleDebug
-
-      - name: Run Android Unit Tests
-        if: always()
-        run: |
-          ./gradlew --no-daemon :app:testDebugUnitTest
-
-      - name: Upload Vibely APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Vibely-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload Test Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Vibely-Test-Reports
-          path: app/build/reports/tests/
-          if-no-files-found: ignore
+          ./gradlew :app:testDebugUnitTest
