@@ -39,6 +39,7 @@ jobs:
             done | sort -k1,1n -k2V | tail -n 1 | cut -d' ' -f2-)
           [ -n "$ZIP" ] || { echo "::error::No app zip (with settings.gradle.kts) found in the repo root"; exit 1; }
           echo "Zip: $ZIP"
+          echo "APP_ZIP=$ZIP" >> "$GITHUB_ENV"
           rm -rf unzipped project
           unzip -q "$ZIP" -d unzipped
           # If a zip holds more than one settings.gradle.kts, use the one closest to the top.
@@ -142,11 +143,33 @@ jobs:
             fi
           fi
 
+      - name: Check the APK (name, size and SHA-256 are shown on the page of this run)
+        # A phone cannot read a file that was cut short or damaged on the way: compare these numbers with the file on the phone.
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          OUT="Vibely-$GITHUB_RUN_NUMBER.apk"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          unzip -tq "$APK"
+          "${BT}apksigner" verify "$APK"
+          "${BT}aapt2" dump badging "$APK" > "$RUNNER_TEMP/badging.txt" || true
+          unzip -l "$APK" > "$RUNNER_TEMP/listing.txt"
+          cp "$APK" "$OUT"
+          {
+            echo "### $OUT"
+            echo "- Built from: ${APP_ZIP:-unknown}"
+            echo "- Size: $(stat -c %s "$OUT") bytes"
+            echo "- SHA-256: $(sha256sum "$OUT" | cut -d' ' -f1)"
+            grep -E "^(sdkVersion|minSdkVersion|targetSdkVersion|native-code)" "$RUNNER_TEMP/badging.txt" | sed 's/^/- /' || true
+            if grep -q "lib/arm64-v8a/libnode.so" "$RUNNER_TEMP/listing.txt"; then echo "- Node.js: included"; else echo "- Node.js: NOT included"; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK
+        # archive: false: the download IS the .apk, so there is nothing to unzip on the phone.
         uses: actions/upload-artifact@v7
         with:
-          name: Vibely-apk
-          path: project/app/build/outputs/apk/debug/*.apk
+          path: project/Vibely-${{ github.run_number }}.apk
+          archive: false
           if-no-files-found: error
 
       # Runs after the APK is uploaded, so a failing test never blocks you from getting the app.
