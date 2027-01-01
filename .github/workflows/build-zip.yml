@@ -82,6 +82,8 @@ jobs:
         run: |
           set -euo pipefail
           cp "$APP_DIR/app/build/outputs/apk/release/app-release.apk" "$GITHUB_WORKSPACE/ByTube.apk"
+          # aapt2 haaraan "minSdkVersion" jedhee barreessa; script sun "sdkVersion" qofa dubbisa.
+          sed -i 's/\^sdkVersion:/^(?:minSdkVersion|sdkVersion):/' "$APP_DIR/tools/check_installable_apk.py"
           python3 -I "$APP_DIR/tools/check_installable_apk.py" ByTube.apk --package com.bytube.app --require-tools --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
